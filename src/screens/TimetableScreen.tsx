@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {
   View,
   Text,
+  ScrollView,
   TouchableOpacity,
   StyleSheet,
   Alert,
@@ -492,6 +493,8 @@ export default function TimetableScreen() {
   const {width, height} = useWindowDimensions();
   /** 每日列宽度 */
   const dayWidth = width / 7;
+  /** 横屏时课表超出屏幕高度，启用页面内滚动 */
+  const isLandscape = width > height;
 
   // ---- 课表助手悬浮气泡：可拖动，点按打开聊天 ----
   const bubbleBase = useRef({x: -1, y: -1});
@@ -521,11 +524,15 @@ export default function TimetableScreen() {
       onPanResponderRelease: (_, g) => {
         if (!bubbleMoved.current) {
           bubbleOffset.setValue(bubbleBase.current);
-          if (!userToken) {
-            Alert.alert('提示', '请先登录（设置 → 登录）');
-          } else {
-            setActiveModal('agent');
-          }
+          // 不能读闭包里的 userToken：PanResponder 由 useRef 仅在首次渲染创建，
+          // 会把当时的 null 永远捕获住 —— 现读存储才是最新状态
+          getToken().then(token => {
+            if (!token) {
+              Alert.alert('提示', '请先登录（设置 → 登录）');
+            } else {
+              setActiveModal('agent');
+            }
+          });
           return;
         }
         const x = Math.min(Math.max(6, bubbleBase.current.x + g.dx), width - 58);
@@ -876,8 +883,16 @@ export default function TimetableScreen() {
               {paddingTop: 4},
               weatherPageH > 0 ? {height: weatherPageH} : null,
             ]}>
-            {/* 手势在外层捕获*/}
-            <Animated.View
+            {/* 横屏时课表比屏幕高：启用页面内竖向滚动；竖屏保持原行为（不滚） */}
+            <ScrollView
+              scrollEnabled={isLandscape}
+              nestedScrollEnabled
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={
+                isLandscape ? {paddingBottom: 16} : undefined
+              }>
+              {/* 手势在外层捕获*/}
+              <Animated.View
               style={{transform: [{translateX}]}}
               {...panResponder.panHandlers}>
               {/* 课程格子的画布 */}
@@ -928,7 +943,8 @@ export default function TimetableScreen() {
                       </TouchableOpacity>
                     );
                   }
-                  // 撞课：同一时段多门课横向并排，字号缩小
+                  // 撞课：同一时段多门课横向并排；每门课按自己的节次占高度
+                  // （7-8 节与 8-9 节并存时，各自只占自己的 2 节课，不被拉满整簇）
                   return (
                     <View
                       key={`g-${cluster.items[0].idx}`}
@@ -939,26 +955,35 @@ export default function TimetableScreen() {
                         width: dayWidth - 6,
                         height: cluster.height,
                         flexDirection: 'row',
+                        alignItems: 'flex-start',
                       }}>
-                      {cluster.items.map(({c, idx}) => (
-                        <TouchableOpacity
-                          key={`s-${idx}`}
-                          onPress={() => {
-                            setSelectedCourse(c);
-                            setActiveModal('detail');
-                          }}
-                          style={{
-                            flex: 1,
-                            marginHorizontal: 1,
-                            borderRadius: 6,
-                            padding: 2,
-                            justifyContent: 'space-between',
-                            backgroundColor:
-                              getCourseColor(idx) + alphaToHex(blockAlpha),
-                          }}>
-                          {renderCellContent(c, cluster.height, true)}
-                        </TouchableOpacity>
-                      ))}
+                      {cluster.items.map(({c, idx}) => {
+                        const ownTop = get_top(c.startSection);
+                        const ownHeight =
+                          get_top(c.endSection) + CLASS_HEIGHT - ownTop;
+                        return (
+                          <TouchableOpacity
+                            key={`s-${idx}`}
+                            onPress={() => {
+                              setSelectedCourse(c);
+                              setActiveModal('detail');
+                            }}
+                            style={{
+                              flex: 1,
+                              alignSelf: 'flex-start',
+                              marginTop: ownTop - cluster.top,
+                              height: ownHeight,
+                              marginHorizontal: 1,
+                              borderRadius: 6,
+                              padding: 2,
+                              justifyContent: 'space-between',
+                              backgroundColor:
+                                getCourseColor(idx) + alphaToHex(blockAlpha),
+                            }}>
+                            {renderCellContent(c, ownHeight, true)}
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
                   );
                 })}
@@ -986,6 +1011,7 @@ export default function TimetableScreen() {
                 ? '天气加载失败'
                 : '暂无天气信息'}
             </Text>
+            </ScrollView>
           </View>
         }
         renderItem={() => (
