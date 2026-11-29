@@ -21,6 +21,7 @@ import DocumentPicker from 'react-native-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {authApi} from '../api/auth';
 import {clearToken, getToken, saveToken} from '../api/client';
+import {agentApi} from '../api/agent';
 import {timetableApi} from '../api/timetable';
 import {weatherApi} from '../api/weather';
 import parseTextTimetable, {Course} from '../utils/parseTextTimetable';
@@ -31,6 +32,8 @@ import {styles} from './styles';
 import {iconOf, toMinutes} from './timetable/weatherIcons';
 import type {DayGroup, HourlyForecast} from './timetable/weatherTypes';
 import WeatherPage from './timetable/WeatherPage';
+import AgentChatModal from './timetable/AgentChatModal';
+import type {AgentMsg} from './timetable/agentTypes';
 
 const Slider = SliderBase as unknown as React.ComponentType<any>;
 
@@ -103,6 +106,7 @@ export default function TimetableScreen() {
     | 'detail'
     | 'confirmDelete'
     | 'auth'
+    | 'agent'
     | null
   >(null);
   const [Section_start_times, setSection_start_times] = useState([
@@ -139,6 +143,10 @@ export default function TimetableScreen() {
   const [authPwd, setAuthPwd] = useState('');
   // 正在等待后端把文件转成文本
   const [converting, setConverting] = useState(false);
+  // 课表助手：消息流 / 输入框 / 发送中
+  const [agentMsgs, setAgentMsgs] = useState<AgentMsg[]>([]);
+  const [agentInput, setAgentInput] = useState('');
+  const [agentSending, setAgentSending] = useState(false);
   // 加载并随机选择背景图片
   const loadBackgroundImage = async () => {
     const images = await loadFolderImages('bg');
@@ -219,6 +227,15 @@ export default function TimetableScreen() {
       const savedImportText = await AsyncStorage.getItem('import_text');
       if (savedImportText) {
         setTextContent(savedImportText);
+      }
+      //加载助手聊天记录（本地保留最近 10 条）
+      const savedAgentChat = await AsyncStorage.getItem('agent_chat');
+      if (savedAgentChat) {
+        try {
+          setAgentMsgs(JSON.parse(savedAgentChat));
+        } catch {
+          // 忽略损坏的本地缓存
+        }
       }
     })();
   }, []);
@@ -316,6 +333,104 @@ export default function TimetableScreen() {
     }
   };
 
+  /** 发送聊天消息：旧提案置为过期，请求 agent，有变更则返回可确认的提案 */
+  const sendAgentMessage = async () => {
+    const text = agentInput.trim();
+    if (!text) {
+      return;
+    }
+    if (!userToken) {
+      Alert.alert('提示', '请先登录（设置 → 登录）');
+      return;
+    }
+    const userMsg: AgentMsg = {
+      id: `${Date.now()}-u`,
+      role: 'user',
+      kind: 'text',
+      content: text,
+    };
+    const base = agentMsgs
+      .map(m =>
+        m.kind === 'proposal' && m.status === 'pending'
+          ? {...m, status: 'superseded' as const}
+          : m,
+      )
+      .slice(-9);
+    const withUser = [...base, userMsg];
+    setAgentMsgs(withUser);
+    setAgentInput('');
+    setAgentSending(true);
+    try {
+      const history = withUser.slice(-7).map(m => ({
+        role: m.role,
+        content:
+          m.warnings && m.warnings.length
+            ? `${m.content}\n（系统提示：${m.warnings.join('；')}）`
+            : m.content,
+      }));
+      const result = await agentApi.chat({
+        timetableText: textContent,
+        currentWeek,
+        messages: history,
+      });
+      if (!result.ok) {
+        if (result.status === 401) {
+          Alert.alert('提示', '请先登录');
+        } else {
+          Alert.alert('失败', result.message || `助手服务返回 ${result.status}`);
+        }
+        return;
+      }
+      const data = result.data;
+      const changed = !!data?.changed && !!data?.newTimetableText;
+      const assistantMsg: AgentMsg = {
+        id: `${Date.now()}-a`,
+        role: 'assistant',
+        kind: changed ? 'proposal' : 'text',
+        content: data?.reply || '（没有回复）',
+        warnings: data?.warnings ?? [],
+        newTimetableText: changed ? data?.newTimetableText : undefined,
+        status: changed ? 'pending' : undefined,
+      };
+      const next = [...withUser, assistantMsg].slice(-10);
+      setAgentMsgs(next);
+      AsyncStorage.setItem('agent_chat', JSON.stringify(next));
+    } catch (err) {
+      console.error('agent 请求失败:', err);
+      Alert.alert('失败', err instanceof Error ? err.message : '网络错误');
+    } finally {
+      setAgentSending(false);
+    }
+  };
+
+  /** 确认提案：写入课表文本 → 解析 → 保存；其余待定提案作废 */
+  const confirmProposal = async (msg: AgentMsg) => {
+    if (!msg.newTimetableText) {
+      return;
+    }
+    try {
+      const parsed = parseTextTimetable(msg.newTimetableText);
+      await AsyncStorage.setItem('parsedCourses', JSON.stringify(parsed));
+      await AsyncStorage.setItem('import_text', msg.newTimetableText);
+      setCourses(parsed);
+      setTextContent(msg.newTimetableText);
+      const next = agentMsgs.map(m => {
+        if (m.id === msg.id) {
+          return {...m, status: 'confirmed' as const};
+        }
+        if (m.kind === 'proposal' && m.status === 'pending') {
+          return {...m, status: 'superseded' as const};
+        }
+        return m;
+      });
+      setAgentMsgs(next);
+      AsyncStorage.setItem('agent_chat', JSON.stringify(next));
+      Alert.alert('已应用', '课表已更新');
+    } catch (err) {
+      Alert.alert('应用失败', err instanceof Error ? err.message : '文本解析失败');
+    }
+  };
+
   // 每 60 秒 tick 一次：tick 本身不用读，它只负责触发重渲染，
   // 让天气页的"X 分钟前更新"重新计算（父组件重渲染会传导给 WeatherPage）
   const [, setTick] = useState(0);
@@ -374,9 +489,55 @@ export default function TimetableScreen() {
   }, []);
 
   // 旋转屏幕时会自动触发重渲染，返回新尺寸
-  const {width} = useWindowDimensions();
+  const {width, height} = useWindowDimensions();
   /** 每日列宽度 */
   const dayWidth = width / 7;
+
+  // ---- 课表助手悬浮气泡：可拖动，点按打开聊天 ----
+  const bubbleBase = useRef({x: -1, y: -1});
+  if (bubbleBase.current.x < 0) {
+    bubbleBase.current = {x: width - 64, y: height * 0.35};
+  }
+  const bubbleOffset = useRef(
+    new Animated.ValueXY(bubbleBase.current),
+  ).current;
+  const bubbleMoved = useRef(false);
+  const bubblePan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        bubbleMoved.current = false;
+      },
+      onPanResponderMove: (_, g) => {
+        if (Math.abs(g.dx) + Math.abs(g.dy) > 6) {
+          bubbleMoved.current = true;
+        }
+        bubbleOffset.setValue({
+          x: bubbleBase.current.x + g.dx,
+          y: bubbleBase.current.y + g.dy,
+        });
+      },
+      onPanResponderRelease: (_, g) => {
+        if (!bubbleMoved.current) {
+          bubbleOffset.setValue(bubbleBase.current);
+          if (!userToken) {
+            Alert.alert('提示', '请先登录（设置 → 登录）');
+          } else {
+            setActiveModal('agent');
+          }
+          return;
+        }
+        const x = Math.min(Math.max(6, bubbleBase.current.x + g.dx), width - 58);
+        const y = Math.min(
+          Math.max((StatusBar.currentHeight ?? 0) + 8, bubbleBase.current.y + g.dy),
+          height - 140,
+        );
+        bubbleBase.current = {x, y};
+        bubbleOffset.setValue({x, y});
+      },
+    }),
+  ).current;
 
   /** 计算每周日期 */
   const getWeekDates = () => {
@@ -532,6 +693,84 @@ export default function TimetableScreen() {
     return courseColors[index % courseColors.length];
   };
 
+  /** 格子内容（单格与并排格共用；small=true 时字号缩小） */
+  const renderCellContent = (c: Course, height: number, small: boolean) => {
+    const warning = getWeatherWarning(c);
+    return (
+      <>
+        <View style={{flex: 1}}>
+          <Text
+            style={[styles.courseName, {fontSize: small ? 10 : 13}]}
+            numberOfLines={
+              small ? 2 : Math.max(1, Math.floor((height - 20) / 16 - 3))
+            }>
+            {c.courseName}
+          </Text>
+          {warning && (
+            <Text
+              style={[styles.courseWeatherIcon, small && {fontSize: 12}]}>
+              {warning.icon}
+              {warning.strong ? '!' : '?'}
+            </Text>
+          )}
+        </View>
+        {c.teacher ? (
+          <Text
+            style={[styles.courseTeacher, {fontSize: small ? 9 : 11}]}
+            numberOfLines={1}>
+            {c.teacher}
+          </Text>
+        ) : null}
+        <Text
+          style={[styles.courseLocation, {fontSize: small ? 9 : 12}]}
+          numberOfLines={2}>
+          {c.location}
+        </Text>
+      </>
+    );
+  };
+
+  /**
+   * 本周课程按"星期 + 节次重叠"聚类：
+   * 同簇只有 1 门 = 普通格子；多门 = 撞课，横向并排显示（数据仍是多行课程，不改模型）
+   */
+  const courseClusters = (() => {
+    type Item = {c: Course; idx: number};
+    const out: {items: Item[]; top: number; height: number}[] = [];
+    for (let day = 1; day <= 7; day++) {
+      const list = weekCourses
+        .map((c, idx) => ({c, idx}))
+        .filter(x => x.c.day === day)
+        .sort((a, b) => a.c.startSection - b.c.startSection);
+      let current: Item[] = [];
+      let maxEnd = 0;
+      const flush = () => {
+        if (current.length === 0) {
+          return;
+        }
+        const top = get_top(current[0].c.startSection);
+        const bottom = get_top(maxEnd) + CLASS_HEIGHT;
+        out.push({items: current, top, height: bottom - top});
+        current = [];
+      };
+      for (const item of list) {
+        if (current.length === 0) {
+          current = [item];
+          maxEnd = item.c.endSection;
+        } else if (item.c.startSection <= maxEnd) {
+          current.push(item);
+          maxEnd = Math.max(maxEnd, item.c.endSection);
+        } else {
+          flush();
+          current = [item];
+          maxEnd = item.c.endSection;
+        }
+      }
+      flush();
+    }
+    return out;
+  })();
+
   /** 清空课表 */
   const clearCourses = async () => {
     await AsyncStorage.removeItem('parsedCourses');
@@ -664,57 +903,63 @@ export default function TimetableScreen() {
                       <View style={styles.timeDash} />
                     </View>
                   ))}
-                {weekCourses.map((c, index) => {
-                  const height =
-                    (c.endSection - c.startSection + 1) * CLASS_HEIGHT;
-                  const warning = getWeatherWarning(c);
+                {courseClusters.map(cluster => {
+                  if (cluster.items.length === 1) {
+                    const {c, idx} = cluster.items[0];
+                    return (
+                      <TouchableOpacity
+                        key={`c-${idx}`}
+                        style={[
+                          styles.courseBlock,
+                          {
+                            left: (c.day - 1) * dayWidth,
+                            top: cluster.top,
+                            width: dayWidth - 6,
+                            height: cluster.height,
+                            backgroundColor:
+                              getCourseColor(idx) + alphaToHex(blockAlpha),
+                          },
+                        ]}
+                        onPress={() => {
+                          setSelectedCourse(c);
+                          setActiveModal('detail');
+                        }}>
+                        {renderCellContent(c, cluster.height, false)}
+                      </TouchableOpacity>
+                    );
+                  }
+                  // 撞课：同一时段多门课横向并排，字号缩小
                   return (
-                    <TouchableOpacity
-                      key={index}
-                      style={[
-                        styles.courseBlock,
-                        {
-                          left: (c.day - 1) * dayWidth,
-                          top: get_top(c.startSection),
-                          width: dayWidth - 6,
-                          height,
-                          backgroundColor:
-                            getCourseColor(index) + alphaToHex(blockAlpha),
-                        },
-                      ]}
-                      onPress={() => {
-                        setSelectedCourse(c);
-                        setActiveModal('detail');
+                    <View
+                      key={`g-${cluster.items[0].idx}`}
+                      style={{
+                        position: 'absolute',
+                        left: (cluster.items[0].c.day - 1) * dayWidth,
+                        top: cluster.top,
+                        width: dayWidth - 6,
+                        height: cluster.height,
+                        flexDirection: 'row',
                       }}>
-                      <View style={{flex: 1}}>
-                        {/*课程名占据剩余空间，尽可能多显示*/}
-                        <Text
-                          style={styles.courseName}
-                          numberOfLines={Math.max(
-                            1,
-                            Math.floor((height - 20) / 16 - 3),
-                          )} // 减 3 让位
-                        >
-                          {c.courseName}
-                        </Text>
-                        {warning && (
-                          <Text style={styles.courseWeatherIcon}>
-                            {warning.icon}
-                            {warning.strong ? '!' : '?'}
-                          </Text>
-                        )}
-                      </View>
-                      {c.teacher ? (
-                        <Text style={styles.courseTeacher} numberOfLines={1}>
-                          {c.teacher}
-                        </Text>
-                      ) : null}
-
-                      {/* ★★ 教室号固定在底部，完整显示优先 */}
-                      <Text style={styles.courseLocation} numberOfLines={2}>
-                        {c.location}
-                      </Text>
-                    </TouchableOpacity>
+                      {cluster.items.map(({c, idx}) => (
+                        <TouchableOpacity
+                          key={`s-${idx}`}
+                          onPress={() => {
+                            setSelectedCourse(c);
+                            setActiveModal('detail');
+                          }}
+                          style={{
+                            flex: 1,
+                            marginHorizontal: 1,
+                            borderRadius: 6,
+                            padding: 2,
+                            justifyContent: 'space-between',
+                            backgroundColor:
+                              getCourseColor(idx) + alphaToHex(blockAlpha),
+                          }}>
+                          {renderCellContent(c, cluster.height, true)}
+                        </TouchableOpacity>
+                      ))}
+                    </View>
                   );
                 })}
 
@@ -778,6 +1023,44 @@ export default function TimetableScreen() {
             </View>
           </View>
         )}
+      />
+
+      {/* 课表助手悬浮气泡：可拖动，点按打开聊天（未登录先提示登录） */}
+      <Animated.View
+        {...bubblePan.panHandlers}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          transform: bubbleOffset.getTranslateTransform(),
+        }}>
+        <View
+          style={{
+            width: 48,
+            height: 48,
+            borderRadius: 24,
+            backgroundColor: '#FFFFFFEE',
+            alignItems: 'center',
+            justifyContent: 'center',
+            elevation: 6,
+            shadowColor: '#000',
+            shadowOpacity: 0.2,
+            shadowRadius: 6,
+          }}>
+          <Text style={{fontSize: 24}}>💬</Text>
+        </View>
+      </Animated.View>
+
+      {/* 课表助手聊天框 */}
+      <AgentChatModal
+        visible={activeModal === 'agent'}
+        onClose={() => setActiveModal(null)}
+        messages={agentMsgs}
+        input={agentInput}
+        sending={agentSending}
+        onChangeInput={setAgentInput}
+        onSend={sendAgentMessage}
+        onConfirm={confirmProposal}
       />
 
       {/* 导入弹窗 */}
