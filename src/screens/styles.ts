@@ -71,6 +71,8 @@ export const styles = StyleSheet.create({
   },
 
   modalSubtitle: {color: '#666', textAlign: 'center', marginBottom: 20},
+  // 弹窗里的标签文字：显式颜色，避免深色模式下白字白底
+  modalLabel: {color: '#333', fontSize: 14},
 
   textInput: {
     borderWidth: 1,

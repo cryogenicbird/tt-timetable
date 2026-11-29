@@ -56,6 +56,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 16,
   },
-  modalTitle: {fontSize: 22, fontWeight: 'bold', flex: 1, textAlign: 'center'},
+  // 显式颜色：弹窗背景固定白色，不随系统深色模式变白
+  modalTitle: {
+    fontSize: 22,
+    fontWeight: 'bold',
+    flex: 1,
+    textAlign: 'center',
+    color: '#333',
+  },
   closeButton: {fontSize: 28, color: '#666'},
 });

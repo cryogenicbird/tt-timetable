@@ -1162,10 +1162,9 @@ export default function TimetableScreen() {
         title="设置"
         visible={activeModal === 'settings'}
         onClose={() => setActiveModal(null)}>
-        <Text>
-          {' '}
+        <Text style={{color: '#333', fontSize: 14, lineHeight: 20}}>
           自定义课表背景的方法{'\n'}
-          前往相册,创建一个名为“bg”的相册，往里面放入图片即可（多张图片将随机选取），确保课表有读取相册权限
+          前往相册，创建一个名为“bg”的相册，往里面放入图片即可（多张图片将随机选取），确保课表有读取相册权限
         </Text>
         <TouchableOpacity
           style={[styles.settingsButton, {marginTop: 20}]}
@@ -1405,7 +1404,7 @@ export default function TimetableScreen() {
           setSelectedCourse(null);
         }}>
         <View style={{flexDirection: 'row'}}>
-          <Text>课程：</Text>
+          <Text style={styles.modalLabel}>课程：</Text>
           <TextInput
             defaultValue={selectedCourse?.courseName}
             onChangeText={newName => {
@@ -1418,11 +1417,11 @@ export default function TimetableScreen() {
           />
         </View>
         <View style={{flexDirection: 'row'}}>
-          <Text>老师：</Text>
+          <Text style={styles.modalLabel}>老师：</Text>
           <TextInput value={selectedCourse?.teacher} />
         </View>
         <View style={{flexDirection: 'row'}}>
-          <Text>地点：</Text>
+          <Text style={styles.modalLabel}>地点：</Text>
           <TextInput value={selectedCourse?.location} />
         </View>
         <TouchableOpacity
@@ -1463,7 +1462,7 @@ export default function TimetableScreen() {
         title="定位"
         onClose={() => setActiveModal(null)}>
         <TouchableOpacity>
-          <Text>历史记录（待完善）</Text>
+          <Text style={styles.modalLabel}>历史记录（待完善）</Text>
         </TouchableOpacity>
         <TextInput
           style={[styles.textInput, {height: 40}]}
