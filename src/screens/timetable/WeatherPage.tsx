@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 
 import {dayIconOf, dayLabel, hourIcon} from './weatherIcons';
-import type {DayGroup} from './weatherTypes';
+import type {DayGroup} from '../../types/weatherTypes';
 
 /** 天气页：单日详情图（每小时图标+温度）+ 十天行列表 */
 export default function WeatherPage({

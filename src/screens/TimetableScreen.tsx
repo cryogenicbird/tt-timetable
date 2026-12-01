@@ -21,7 +21,12 @@ import Geolocation from '@react-native-community/geolocation';
 import DocumentPicker from 'react-native-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {authApi} from '../api/auth';
-import {clearToken, getToken, saveToken} from '../api/client';
+import {
+  clearToken,
+  getToken,
+  saveToken,
+  setUnauthorizedHandler,
+} from '../api/client';
 import {agentApi} from '../api/agent';
 import {timetableApi} from '../api/timetable';
 import {weatherApi} from '../api/weather';
@@ -31,7 +36,7 @@ import BaseModal from '../component/BaseModal';
 import SliderBase from '@react-native-community/slider';
 import {styles} from './styles';
 import {iconOf, toMinutes} from './timetable/weatherIcons';
-import type {DayGroup, HourlyForecast} from './timetable/weatherTypes';
+import type {DayGroup, HourlyForecast} from '../types/weatherTypes';
 import WeatherPage from './timetable/WeatherPage';
 import AgentChatModal from './timetable/AgentChatModal';
 import type {AgentMsg} from './timetable/agentTypes';
@@ -240,6 +245,17 @@ export default function TimetableScreen() {
       }
     })();
   }, []);
+
+  // token 失效的统一处理：request() 清掉本地 token 后，这里清页面状态
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUserToken(null);
+      setWeather(null);
+      setWeatherMsg('登录已过期，请重新登录');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   // 拉天气数据
   const fetchWeather = async (lat: string, lon: string) => {
     try {

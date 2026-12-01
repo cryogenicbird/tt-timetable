@@ -1,5 +1,5 @@
 import {request} from './client';
-import type {HourlyForecast} from '../screens/timetable/weatherTypes';
+import type {HourlyForecast} from '../types/weatherTypes';
 
 export interface WeatherData {
   hours: HourlyForecast[];

@@ -39,6 +39,7 @@ export const agentApi = {
     return request<AgentChatData>('/agent/chat', {
       method: 'POST',
       body: JSON.stringify(params),
+      timeoutMs: 60000, // LLM 推理慢，单独放宽到 60s
     });
   },
 };

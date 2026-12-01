@@ -1,4 +1,4 @@
-import type {HourlyForecast} from './weatherTypes';
+import type {HourlyForecast} from '../../types/weatherTypes';
 
 /** "08:30" → 当天第几分钟 */
 export const toMinutes = (time: string) => {
