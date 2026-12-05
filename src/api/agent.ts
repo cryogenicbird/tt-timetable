@@ -9,6 +9,8 @@ export interface AgentChatParams {
   timetableText: string;
   currentWeek: number;
   messages: AgentMessage[];
+  /** 用户长期记忆（本地持久，每次携带） */
+  memory?: string[];
 }
 
 export interface AgentAction {
@@ -36,6 +38,8 @@ export interface AgentChatData {
   baseVersion?: number;
   mode?: 'loop';
   steps?: string[];
+  /** 模型建议写入长期记忆的条目（客户端合并去重后持久化） */
+  memoryUpdates?: string[];
 }
 
 export const agentApi = {

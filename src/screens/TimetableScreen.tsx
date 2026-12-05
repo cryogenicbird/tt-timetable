@@ -154,6 +154,8 @@ export default function TimetableScreen() {
   const [agentMsgs, setAgentMsgs] = useState<AgentMsg[]>([]);
   const [agentInput, setAgentInput] = useState('');
   const [agentSending, setAgentSending] = useState(false);
+  // 用户长期记忆（本地持久，每次请求携带）
+  const [agentMemory, setAgentMemory] = useState<string[]>([]);
   // 加载并随机选择背景图片
   const loadBackgroundImage = async () => {
     const images = await loadFolderImages('bg');
@@ -240,6 +242,15 @@ export default function TimetableScreen() {
       if (savedAgentChat) {
         try {
           setAgentMsgs(JSON.parse(savedAgentChat));
+        } catch {
+          // 忽略损坏的本地缓存
+        }
+      }
+      // 加载用户长期记忆
+      const savedAgentMemory = await AsyncStorage.getItem('agent_memory');
+      if (savedAgentMemory) {
+        try {
+          setAgentMemory(JSON.parse(savedAgentMemory));
         } catch {
           // 忽略损坏的本地缓存
         }
@@ -373,13 +384,14 @@ export default function TimetableScreen() {
           ? {...m, status: 'superseded' as const}
           : m,
       )
-      .slice(-9);
+      .slice(-7);
     const withUser = [...base, userMsg];
     setAgentMsgs(withUser);
     setAgentInput('');
     setAgentSending(true);
     try {
-      const history = withUser.slice(-7).map(m => ({
+      // 近 4 轮原文（8 条消息）足够解析指代；更早的信息交给长期记忆
+      const history = withUser.slice(-8).map(m => ({
         role: m.role,
         content:
           m.warnings && m.warnings.length
@@ -390,6 +402,7 @@ export default function TimetableScreen() {
         timetableText: textContent,
         currentWeek,
         messages: history,
+        memory: agentMemory,
       });
       if (!result.ok) {
         if (result.status === 401) {
@@ -400,6 +413,15 @@ export default function TimetableScreen() {
         return;
       }
       const data = result.data;
+      // 合并模型给出的长期记忆（去重，最多 20 条）
+      const updates = data?.memoryUpdates ?? [];
+      if (updates.length > 0) {
+        setAgentMemory(prev => {
+          const merged = Array.from(new Set([...prev, ...updates])).slice(-20);
+          AsyncStorage.setItem('agent_memory', JSON.stringify(merged));
+          return merged;
+        });
+      }
       const changed = !!data?.changed && !!data?.newTimetableText;
       const assistantMsg: AgentMsg = {
         id: `${Date.now()}-a`,
@@ -412,7 +434,7 @@ export default function TimetableScreen() {
         actions: changed ? data?.actions ?? [] : [],
         baseVersion: data?.baseVersion,
       };
-      const next = [...withUser, assistantMsg].slice(-10);
+      const next = [...withUser, assistantMsg].slice(-8);
       setAgentMsgs(next);
       AsyncStorage.setItem('agent_chat', JSON.stringify(next));
     } catch (err) {
@@ -476,6 +498,23 @@ export default function TimetableScreen() {
         text: '确认',
         onPress: () => {
           void applyProposal(msg);
+        },
+      },
+    ]);
+  };
+
+  /** 清空对话：删除本地聊天记录与长期记忆（不可恢复） */
+  const clearAgentHistory = () => {
+    Alert.alert('清空对话', '将删除全部聊天记录和长期记忆，确认？', [
+      {text: '取消', style: 'cancel'},
+      {
+        text: '清空',
+        style: 'destructive',
+        onPress: async () => {
+          await AsyncStorage.removeItem('agent_chat');
+          await AsyncStorage.removeItem('agent_memory');
+          setAgentMsgs([]);
+          setAgentMemory([]);
         },
       },
     ]);
@@ -1136,6 +1175,7 @@ export default function TimetableScreen() {
         onChangeInput={setAgentInput}
         onSend={sendAgentMessage}
         onConfirm={confirmProposal}
+        onClearHistory={clearAgentHistory}
       />
 
       {/* 导入弹窗 */}
