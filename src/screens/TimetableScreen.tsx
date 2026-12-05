@@ -31,6 +31,7 @@ import {agentApi} from '../api/agent';
 import {timetableApi} from '../api/timetable';
 import {weatherApi} from '../api/weather';
 import parseTextTimetable, {Course} from '../utils/parseTextTimetable';
+import {javaStringHash} from '../utils/javaHash';
 import {loadFolderImages} from '../utils/loadFolderImages';
 import BaseModal from '../component/BaseModal';
 import SliderBase from '@react-native-community/slider';
@@ -408,6 +409,8 @@ export default function TimetableScreen() {
         warnings: data?.warnings ?? [],
         newTimetableText: changed ? data?.newTimetableText : undefined,
         status: changed ? 'pending' : undefined,
+        actions: changed ? data?.actions ?? [] : [],
+        baseVersion: data?.baseVersion,
       };
       const next = [...withUser, assistantMsg].slice(-10);
       setAgentMsgs(next);
@@ -421,7 +424,8 @@ export default function TimetableScreen() {
   };
 
   /** 确认提案：写入课表文本 → 解析 → 保存；其余待定提案作废 */
-  const confirmProposal = async (msg: AgentMsg) => {
+  /** 真正落盘：解析文本 → 保存课表 → 更新提案状态 */
+  const applyProposal = async (msg: AgentMsg) => {
     if (!msg.newTimetableText) {
       return;
     }
@@ -446,6 +450,35 @@ export default function TimetableScreen() {
     } catch (err) {
       Alert.alert('应用失败', err instanceof Error ? err.message : '文本解析失败');
     }
+  };
+
+  /** 确认提案：先校验 baseVersion（防止基于旧课表落盘），再二次确认后执行 */
+  const confirmProposal = (msg: AgentMsg) => {
+    if (!msg.newTimetableText) {
+      return;
+    }
+    if (
+      msg.baseVersion !== undefined &&
+      javaStringHash(textContent) !== msg.baseVersion
+    ) {
+      const next = agentMsgs.map(m =>
+        m.id === msg.id ? {...m, status: 'superseded' as const} : m,
+      );
+      setAgentMsgs(next);
+      AsyncStorage.setItem('agent_chat', JSON.stringify(next));
+      Alert.alert('提案已过期', '课表已发生变化，请重新生成提案');
+      return;
+    }
+    const count = msg.actions?.length ?? 1;
+    Alert.alert('确认应用', `将修改 ${count} 处课表，是否继续？`, [
+      {text: '取消', style: 'cancel'},
+      {
+        text: '确认',
+        onPress: () => {
+          void applyProposal(msg);
+        },
+      },
+    ]);
   };
 
   // 每 60 秒 tick 一次：tick 本身不用读，它只负责触发重渲染，

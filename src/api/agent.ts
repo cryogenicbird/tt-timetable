@@ -32,6 +32,10 @@ export interface AgentChatData {
   warnings?: string[];
   conflicts?: AgentConflict[];
   newTimetableText?: string;
+  /** 本次请求所用课表文本的版本（Java String.hashCode），用于确认时校验提案是否过期 */
+  baseVersion?: number;
+  mode?: 'loop';
+  steps?: string[];
 }
 
 export const agentApi = {
