@@ -1176,6 +1176,7 @@ export default function TimetableScreen() {
         onSend={sendAgentMessage}
         onConfirm={confirmProposal}
         onClearHistory={clearAgentHistory}
+        memoryCount={agentMemory.length}
       />
 
       {/* 导入弹窗 */}

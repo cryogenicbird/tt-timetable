@@ -70,6 +70,7 @@ type Props = {
   onSend: () => void;
   onConfirm: (msg: AgentMsg) => void;
   onClearHistory: () => void;
+  memoryCount: number;
 };
 
 /** 课表助手聊天框：消息流 + 提案（右下角"确认 √"）+ 输入栏 */
@@ -83,11 +84,20 @@ export default function AgentChatModal({
   onSend,
   onConfirm,
   onClearHistory,
+  memoryCount,
 }: Props) {
   const scrollRef = useRef<ScrollView>(null);
   return (
     <BaseModal visible={visible} title="课表助手" onClose={onClose}>
-      <View style={{flexDirection: 'row', justifyContent: 'flex-end'}}>
+      <View
+        style={{
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          marginBottom: 4,
+        }}>
+        <Text style={{fontSize: 12, color: '#999'}}>
+          长期记忆 {memoryCount} 条
+        </Text>
         <TouchableOpacity onPress={onClearHistory}>
           <Text style={{fontSize: 12, color: '#999'}}>清空对话与记忆</Text>
         </TouchableOpacity>
