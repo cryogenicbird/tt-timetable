@@ -40,6 +40,7 @@ import {iconOf, toMinutes} from './timetable/weatherIcons';
 import type {DayGroup, HourlyForecast} from '../types/weatherTypes';
 import WeatherPage from './timetable/WeatherPage';
 import AgentChatModal from './timetable/AgentChatModal';
+import {describeAction} from './timetable/agentDiff';
 import type {AgentMsg} from './timetable/agentTypes';
 
 const Slider = SliderBase as unknown as React.ComponentType<any>;
@@ -391,13 +392,28 @@ export default function TimetableScreen() {
     setAgentSending(true);
     try {
       // 近 4 轮原文（8 条消息）足够解析指代；更早的信息交给长期记忆
-      const history = withUser.slice(-8).map(m => ({
-        role: m.role,
-        content:
-          m.warnings && m.warnings.length
-            ? `${m.content}\n（系统提示：${m.warnings.join('；')}）`
-            : m.content,
-      }));
+      // 只带最近 4 轮（8 条），并把提案状态/diff 写进内容——
+      // 否则模型只看到"已生成提案，请确认"，不知道用户后来确认/作废了
+      const history = withUser.slice(-8).map(m => {
+        let content = m.content;
+        if (m.kind === 'proposal' && m.actions?.length) {
+          content += `\n（提案内容：${m.actions
+            .map(describeAction)
+            .join('；')}）`;
+        }
+        if (m.warnings && m.warnings.length) {
+          content += `\n（系统提示：${m.warnings.join('；')}）`;
+        }
+        if (m.kind === 'proposal') {
+          content +=
+            m.status === 'confirmed'
+              ? '\n（该提案已由用户确认并应用）'
+              : m.status === 'superseded'
+              ? '\n（该提案已过期，未应用）'
+              : '\n（该提案尚未确认）';
+        }
+        return {role: m.role, content};
+      });
       const result = await agentApi.chat({
         timetableText: textContent,
         currentWeek,
