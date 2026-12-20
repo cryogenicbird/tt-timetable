@@ -33,6 +33,11 @@ import {weatherApi} from '../api/weather';
 import parseTextTimetable, {Course} from '../utils/parseTextTimetable';
 import {javaStringHash} from '../utils/javaHash';
 import {loadFolderImages} from '../utils/loadFolderImages';
+import {
+  formatSemesterStartForApi,
+  getCurrentWeek,
+  getFirstMonday,
+} from '../utils/semesterDate';
 import BaseModal from '../component/BaseModal';
 import SliderBase from '@react-native-community/slider';
 import {styles} from './styles';
@@ -75,27 +80,6 @@ const courseColors = [
   '#FF5722',
   '#4CAF50',
 ];
-
-/** 解析学期开始日期，返回第一周周一 */
-const getFirstMonday = (dateStr: string) => {
-  if (dateStr) {
-    const [year, month, day] = dateStr.split('.').map(Number);
-    return new Date(year, month - 1, day);
-  }
-  return new Date(2026, 8, 7); // 默认：2026 年 9 月 7 日（周一）
-};
-
-/** 今天是第几周 */
-const getCurrentWeek = (dateStr: string) => {
-  const firstMonday = getFirstMonday(dateStr);
-  const today = new Date();
-  const todayMonday = new Date(today);
-  todayMonday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
-  const diffDays = Math.round(
-    (todayMonday.getTime() - firstMonday.getTime()) / (1000 * 60 * 60 * 24),
-  );
-  return Math.max(1, Math.floor(diffDays / 7) + 1);
-};
 
 export default function TimetableScreen() {
   const [courses, setCourses] = useState<Course[]>([]);
@@ -150,6 +134,8 @@ export default function TimetableScreen() {
   const [authPwd, setAuthPwd] = useState('');
   // 正在等待后端把文件转成文本
   const [converting, setConverting] = useState(false);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [importNeedsReview, setImportNeedsReview] = useState(false);
   // 课表助手：消息流 / 输入框 / 发送中
   const [agentMsgs, setAgentMsgs] = useState<AgentMsg[]>([]);
   const [agentInput, setAgentInput] = useState('');
@@ -324,31 +310,94 @@ export default function TimetableScreen() {
     }
   };
 
-  /** 选择 xlsx 课表文件 → 上传后端转换 → 结果填进文本框（用户检查后手动保存） */
+  /** 选择课表文件（xlsx/xls/ics/pdf/图片）→ 上传后端按内容识别 → 结果进预览，不自动保存 */
   const pickTimetableFile = async () => {
     try {
       const picked = await DocumentPicker.pick({
-        type: [DocumentPicker.types.xlsx], // 系统文件选择器只显示 xlsx
+        // ICS / PDF / 图片在不同平台没有统一 MIME；用 */* 交给后端按内容识别
+        type: [DocumentPicker.types.allFiles],
         copyTo: 'cachesDirectory',
       });
       const file = picked[0];
       setConverting(true);
+      setImportWarnings([]);
+      setImportNeedsReview(false);
 
-      const result = await timetableApi.convertXlsx(file);
+      const result = await timetableApi.convertFile(file, {
+        // 后端 ICS 映射需要第一周周一；用户输入的是开学日期，先换算
+        semesterStartDate: formatSemesterStartForApi(semesterStartDate),
+        sectionStartTimes: Section_start_times.join(','),
+        classDuration: class_Duration,
+      });
       if (!result.ok) {
         if (result.status === 401) {
           Alert.alert('提示', '请先登录');
           return;
         }
-        Alert.alert('转换失败', `服务返回 ${result.status}`);
+        if (result.status === 415 || result.code === 4101) {
+          Alert.alert(
+            '不支持的文件',
+            result.message || '仅支持 xlsx / xls / ics / pdf / png / jpg 文件',
+          );
+          return;
+        }
+        if (result.status === 413 || result.code === 4102) {
+          Alert.alert('文件过大', result.message || '请上传较小的文件');
+          return;
+        }
+        if (result.status === 422 || result.code === 4103) {
+          Alert.alert('无法解析', result.message || '文件内容无法解析，请检查文件');
+          return;
+        }
+        if (result.code === 4104) {
+          Alert.alert(
+            '暂不支持',
+            result.message || '图片/扫描版识别服务未配置，暂不支持该文件',
+          );
+          return;
+        }
+        if (result.code === 4105) {
+          Alert.alert(
+            '识别失败',
+            result.message || '图片/扫描版识别服务调用失败，请稍后重试',
+          );
+          return;
+        }
+        if (result.code === 4005) {
+          Alert.alert(
+            '今日额度已用完',
+            '今日 AI 助手公共额度已用完，明天 0 点自动恢复，手动编辑不受影响',
+          );
+          return;
+        }
+        if (result.code === 4007 || result.status === 503) {
+          Alert.alert('服务繁忙', '成本保护服务暂不可用，请稍后再试');
+          return;
+        }
+        Alert.alert('转换失败', result.message || `服务返回 ${result.status}`);
         return;
       }
-      if (result.data?.text) {
-        setTextContent(result.data.text);
-        AsyncStorage.setItem('import_text', result.data.text);
-        Alert.alert('转换完成', '请检查文本内容，确认无误后点击保存');
+
+      const data = result.data;
+      const warnings = Array.isArray(data?.warnings) ? data?.warnings ?? [] : [];
+      setImportWarnings(warnings);
+      setImportNeedsReview(!!data?.needsReview);
+      if (data?.text) {
+        setTextContent(data.text);
+        AsyncStorage.setItem('import_text', data.text);
+        Alert.alert(
+          '转换完成',
+          warnings.length > 0
+            ? `请检查文本内容（${warnings.length} 条提示），确认无误后点击保存`
+            : '请检查文本内容，确认无误后点击保存',
+        );
       } else {
-        Alert.alert('转换失败', result.message || '没有拿到内容');
+        Alert.alert(
+          '转换完成',
+          warnings.length > 0
+            ? warnings.join('\n')
+            : '文件已解析，但没有可导入的课表文本，请手动填写',
+        );
       }
     } catch (err) {
       // 用户点了取消不算错误
@@ -407,6 +456,24 @@ export default function TimetableScreen() {
       if (!result.ok) {
         if (result.status === 401) {
           Alert.alert('提示', '请先登录');
+          return;
+        }
+        // 非登录失败：保留用户输入，避免额度/限流/熔断后还要重新打字
+        setAgentInput(text);
+        if (result.code === 4005) {
+          Alert.alert(
+            '今日额度已用完',
+            '今日 AI 助手公共额度已用完，明天 0 点自动恢复，手动查看和编辑课表不受影响',
+          );
+        } else if (result.code === 4006) {
+          Alert.alert(
+            '今日次数已用完',
+            '你今天的 AI 助手使用次数已达上限，明天 0 点恢复，手动编辑不受影响',
+          );
+        } else if (result.code === 4004) {
+          Alert.alert('操作太频繁', '操作太频繁，请稍后再试');
+        } else if (result.code === 4007 || result.status === 503) {
+          Alert.alert('服务繁忙', '成本保护服务暂不可用，请稍后再试');
         } else {
           Alert.alert('失败', result.message || `助手服务返回 ${result.status}`);
         }
@@ -1184,7 +1251,7 @@ export default function TimetableScreen() {
         visible={activeModal === 'import'}
         title="导入课表"
         onClose={() => setActiveModal(null)}>
-        {/* 左上角：从 Excel 文件导入（交给后端转换） */}
+        {/* 左上角：从文件导入（Excel / ICS / PDF / 图片，后端按内容识别） */}
         <View style={{flexDirection: 'row', marginBottom: 6}}>
           <TouchableOpacity onPress={pickTimetableFile} disabled={converting}>
             <Text
@@ -1192,10 +1259,29 @@ export default function TimetableScreen() {
                 fontSize: 14,
                 color: converting ? '#999' : '#007AFF',
               }}>
-              {converting ? '正在转换…' : '📄 从 Excel 导入'}
+              {converting
+                ? '正在转换…'
+                : '📄 从文件导入（Excel / ICS / PDF / 图片）'}
             </Text>
           </TouchableOpacity>
         </View>
+
+        {importWarnings.length > 0 && (
+          <View style={{marginBottom: 6}}>
+            {importNeedsReview && (
+              <Text style={{fontSize: 12, color: '#B26A00', marginBottom: 2}}>
+                需要人工核对后再保存
+              </Text>
+            )}
+            {importWarnings.map((w, i) => (
+              <Text
+                key={`import-warn-${i}`}
+                style={{fontSize: 12, color: '#B26A00'}}>
+                · {w}
+              </Text>
+            ))}
+          </View>
+        )}
 
         <Text style={[styles.modalSubtitle, {fontSize: 14}]}>
           格式：周一 C语言程序设计 王老师 1-2节 D1211 3-7周
@@ -1265,7 +1351,9 @@ export default function TimetableScreen() {
         <TouchableOpacity
           style={styles.settingsButton}
           onPress={() => setActiveModal('date')}>
-          <Text style={styles.settingsButtonText}>设置第一周周一的日期</Text>
+          <Text style={styles.settingsButtonText}>
+            设置开学日期（所在周为第一周）
+          </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -1316,7 +1404,7 @@ export default function TimetableScreen() {
 
       {/* 日期弹窗 */}
       <BaseModal
-        title="选择学期开始日期"
+        title="选择开学日期"
         visible={activeModal === 'date'}
         onClose={() => setActiveModal(null)}>
         <Text
@@ -1324,14 +1412,14 @@ export default function TimetableScreen() {
             styles.modalSubtitle,
             {fontSize: 14, marginTop: 20, marginBottom: 10},
           ]}>
-          请输入第一周周一的日期（如2026.3.1）：
+          请输入开学日期（该日期所在周为第一周，如2026.9.1）：
         </Text>
 
         <TextInput
           style={[styles.textInput, {height: 50}]}
           value={semesterStartDate}
           onChangeText={setSemesterStartDate}
-          placeholder={semesterStartDate || '2026.9.7'}
+          placeholder={semesterStartDate || '2026.9.1'}
           placeholderTextColor="#999"
           keyboardType="numbers-and-punctuation"
         />
@@ -1345,7 +1433,7 @@ export default function TimetableScreen() {
                 return;
               }
 
-              // 保存学期开始日期
+              // 保存开学日期（所在周作为第一周）
               await AsyncStorage.setItem(
                 'semesterStartDate',
                 semesterStartDate,
@@ -1360,7 +1448,7 @@ export default function TimetableScreen() {
                 setCourses(JSON.parse(saved));
               }
 
-              Alert.alert('成功', '学期开始日期已设置');
+              Alert.alert('成功', '开学日期已设置，该日期所在周为第一周');
               setActiveModal(null);
             } catch (error) {
               console.error(error);
